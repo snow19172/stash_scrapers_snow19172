@@ -1,0 +1,10 @@
+name: Insta
+#requires: yt-dlp
+
+sceneByURL:
+  - action: script
+    url:
+      - instagram.com/
+    script:
+      - python
+      - Insta.py

@@ -1,5 +1,8 @@
 .lh/*
+<<<<<<< HEAD
 .specstory/*
 *.code-workspace
 *.specstory*
 .vscode*
+=======
+>>>>>>> c6050d3 (Add Insta scraper implementation and configuration files)
