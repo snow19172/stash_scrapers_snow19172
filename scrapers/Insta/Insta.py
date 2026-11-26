@@ -118,8 +118,8 @@ def extract_video(url):
     title = first_value(info.get("title"))
     description = first_value(info.get("description"))
     uploader = (
-        first_value(info.get("uploader"))
-        or first_value(info.get("channel"))
+        first_value(info.get("channel"))
+        or first_value(info.get("uploader"))
         or first_value(info.get("uploader_id"))
     )
     video_id = first_value(info.get("id"))
@@ -131,7 +131,7 @@ def extract_video(url):
             video_id = match.group(1)
 
     scene = {
-        "title": title,
+        "title": title + "-[" + video_id + "]",
         "code": video_id,
         "date": normalize_date(info),
         "details": description,
