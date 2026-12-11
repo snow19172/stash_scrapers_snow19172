@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 import sys
 from datetime import datetime
 from urllib.parse import urlparse
@@ -39,7 +40,13 @@ def first_value(value):
 
 def thumbnail_url(info):
     """Handle thumbnail as a URL, object, array, or missing/null value."""
-    for key in ("thumbnail", "thumbnails", "cover", "origin_cover"):
+    for key in (
+        "thumbnail",
+        "thumbnails",
+        "cover",
+        "origin_cover",
+        "display_url",
+    ):
         result = first_value(info.get(key))
         if result and result.startswith(("http://", "https://")):
             return result
@@ -49,13 +56,21 @@ def thumbnail_url(info):
 
 def normalize_date(info):
     """Convert yt-dlp's YYYYMMDD or timestamp to Stash's YYYY-MM-DD."""
-    upload_date = first_value(info.get("upload_date"))
+    upload_date = first_value(info.get("upload_date")) or first_value(
+        info.get("date")
+    )
     if upload_date:
         for fmt in ("%Y%m%d", "%Y-%m-%d"):
             try:
                 return datetime.strptime(upload_date, fmt).strftime("%Y-%m-%d")
             except ValueError:
                 pass
+        try:
+            return datetime.fromisoformat(
+                upload_date.replace("Z", "+00:00")
+            ).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
 
     timestamp = info.get("timestamp")
     if isinstance(timestamp, (int, float)):
@@ -69,7 +84,7 @@ def normalize_date(info):
 
 def validate_insta_url(url):
     if not isinstance(url, str) or not url.strip():
-        raise ValueError("Missing Insta URL")
+        raise ValueError("Missing Instagram URL")
 
     parsed = urlparse(url.strip())
     host = (parsed.hostname or "").lower()
@@ -86,12 +101,9 @@ def validate_insta_url(url):
     return url.strip()
 
 
-def extract_video(url):
+def extract_with_yt_dlp(url):
     if yt_dlp is None:
-        raise RuntimeError(
-            "yt-dlp is not installed in the Python environment Stash uses"
-        )
-
+        raise RuntimeError("yt-dlp is not installed")
     options = {
         "quiet": True,
         "no_warnings": True,
@@ -112,40 +124,216 @@ def extract_video(url):
     if isinstance(entries, (list, tuple)):
         info = next((entry for entry in entries if isinstance(entry, dict)), None)
 
-    if not isinstance(info, dict):
-        raise ValueError("Instagram returned no usable video entry")
+    if not isinstance(info, dict) or not info:
+        raise ValueError("Instagram returned no usable media metadata")
 
-    title = first_value(info.get("title"))
+    return info
+
+
+def gallery_dl_info(stdout):
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError:
+        payload = [
+            json.loads(line)
+            for line in stdout.splitlines()
+            if line.strip()
+        ]
+
+    events = payload if isinstance(payload, list) else [payload]
+    records = []
+    for event in events:
+        if isinstance(event, dict):
+            records.append(event)
+        elif isinstance(event, list):
+            records.extend(item for item in event if isinstance(item, dict))
+
+    merged = {}
+    for record in records:
+        if (
+            record.get("category") == "instagram"
+            or "post_url" in record
+            or "post_shortcode" in record
+        ):
+            merged.update(record)
+
+    if not merged:
+        raise ValueError("gallery-dl returned no Instagram metadata")
+
+    return merged
+
+
+def extract_with_gallery_dl(url):
+    command = [
+        sys.executable,
+        "-m",
+        "gallery_dl",
+        "--quiet",
+        "--simulate",
+        "--dump-json",
+        "--range",
+        "1",
+        "--no-input",
+        "--retries",
+        "1",
+        "--http-timeout",
+        "20",
+        url,
+    ]
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        if detail:
+            detail = detail[-400:]
+        raise RuntimeError(
+            f"gallery-dl exited with status {result.returncode}"
+            + (f": {detail}" if detail else "")
+        )
+
+    return gallery_dl_info(result.stdout)
+
+
+def extract_media(url):
+    try:
+        return extract_with_yt_dlp(url)
+    except Exception as yt_dlp_error:
+        try:
+            return extract_with_gallery_dl(url)
+        except Exception as gallery_dl_error:
+            raise RuntimeError(
+                "Metadata extraction failed with yt-dlp "
+                f"({yt_dlp_error}) and gallery-dl ({gallery_dl_error})"
+            ) from gallery_dl_error
+
+
+def media_metadata(info, url):
+    title = first_value(info.get("title")) or first_value(
+        info.get("post_shortcode")
+    )
     description = first_value(info.get("description"))
     uploader = (
         first_value(info.get("channel"))
         or first_value(info.get("uploader"))
         or first_value(info.get("uploader_id"))
+        or first_value(info.get("fullname"))
+        or first_value(info.get("username"))
     )
-    video_id = first_value(info.get("id"))
-
-    # Use the URL's video ID only if the extractor did not provide one.
-    if not video_id:
-        match = re.search(r"/video/(\d+)", url)
+    media_id = (
+        first_value(info.get("id"))
+        or first_value(info.get("post_shortcode"))
+        or first_value(info.get("post_id"))
+    )
+    if not media_id:
+        match = re.search(r"/(?:video|reel|p)/([^/?#]+)", url)
         if match:
-            video_id = match.group(1)
+            media_id = match.group(1)
+    webpage_url = first_value(info.get("webpage_url")) or first_value(
+        info.get("post_url")
+    ) or url
 
-    scene = {
-        "title": title + "-[" + video_id + "]",
-        "code": video_id,
+    metadata = {
+        "title": title,
+        "code": media_id,
         "date": normalize_date(info),
         "details": description,
-        "url": first_value(info.get("webpage_url")) or url,
-        "image": thumbnail_url(info),
+        "url": webpage_url,
+        "uploader": uploader,
+        "tags": info.get("tags"),
     }
 
+    return {key: value for key, value in metadata.items() if value is not None}
+
+
+def scene_from_info(info, url):
+    metadata = media_metadata(info, url)
+    title = metadata.get("title")
+    media_id = metadata.get("code")
+
+    scene = {}
+    if title and media_id:
+        scene["title"] = title if title == media_id else f"{title}-[{media_id}]"
+    elif title or media_id:
+        scene["title"] = title or media_id
+
+    if media_id:
+        scene["code"] = media_id
+
+    for key in ("date", "details", "url"):
+        if key in metadata:
+            scene[key] = metadata[key]
+
+    if image := thumbnail_url(info):
+        scene["image"] = image
+
     # Stash expects the scene's studio and performers as objects.
-    if uploader:
+    if uploader := metadata.get("uploader"):
         scene["studio"] = {"name": uploader}
         scene["performers"] = [{"name": uploader}]
 
     # Omit fields with no value instead of returning nulls.
     return {key: value for key, value in scene.items() if value is not None}
+
+
+def image_from_info(info, url):
+    metadata = media_metadata(info, url)
+    image = {
+        key: metadata[key]
+        for key in ("title", "code", "date", "details")
+        if key in metadata
+    }
+    image["urls"] = [metadata["url"]]
+
+    if uploader := metadata.get("uploader"):
+        image["photographer"] = uploader
+        image["studio"] = {"name": uploader}
+        image["performers"] = [{"name": uploader}]
+
+    tags = metadata.get("tags")
+    if isinstance(tags, (list, tuple)):
+        image["tags"] = [
+            {"name": name}
+            for tag in tags
+            if (name := first_value(tag))
+        ]
+
+    return image
+
+
+def image_url_from_fragment(fragment):
+    if not isinstance(fragment, dict):
+        raise ValueError("Stash image fragment must be a JSON object")
+
+    candidates = []
+    for key in ("url", "urls", "title"):
+        value = fragment.get(key)
+        if isinstance(value, str):
+            candidates.append(value)
+        elif isinstance(value, (list, tuple)):
+            candidates.extend(item for item in value if isinstance(item, str))
+            candidates.extend(
+                item["url"]
+                for item in value
+                if isinstance(item, dict) and isinstance(item.get("url"), str)
+            )
+        elif isinstance(value, dict) and isinstance(value.get("url"), str):
+            candidates.append(value["url"])
+
+    for candidate in candidates:
+        match = re.search(r"https?://[^\s\"'<>]+", candidate)
+        if not match:
+            continue
+        try:
+            return validate_insta_url(match.group(0).rstrip(".,);]"))
+        except ValueError:
+            continue
+
+    raise ValueError("No Instagram URL found in the image fragment")
 
 
 def main():
@@ -154,8 +342,19 @@ def main():
         if not isinstance(request, dict):
             raise ValueError("Stash input must be a JSON object")
 
-        url = validate_insta_url(request.get("url"))
-        result = extract_video(url)
+        operation = sys.argv[1] if len(sys.argv) > 1 else "scene-by-url"
+        if operation == "image-by-fragment":
+            url = image_url_from_fragment(request)
+            result = image_from_info(extract_media(url), url)
+        elif operation == "image-by-url":
+            url = validate_insta_url(request.get("url"))
+            result = image_from_info(extract_media(url), url)
+        elif operation in ("scene-by-url", ""):
+            url = validate_insta_url(request.get("url"))
+            result = scene_from_info(extract_media(url), url)
+        else:
+            raise ValueError(f"Unsupported scraper operation: {operation}")
+
         print(json.dumps(result, ensure_ascii=False))
 
     except Exception as exc:
