@@ -1,0 +1,17 @@
+name: a_json_Insta
+# requires: py_common
+
+sceneByFragment:
+  action: script
+  script:
+    - python
+    - a_json_Insta.py
+    - scene-by-fragment
+
+imageByFragment:
+  action: script
+  script:
+    - python
+    - a_json_Insta.py
+    - image-by-fragment
+# Last Updated December 10, 2026
