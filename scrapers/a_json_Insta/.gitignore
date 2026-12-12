@@ -1,0 +1,6 @@
+.specstory/*
+pyproject.toml
+uv.lock
+__pycache__/*
+.vscode/*
+*.code-workspace
