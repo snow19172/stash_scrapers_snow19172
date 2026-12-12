@@ -8,3 +8,12 @@ sceneByURL:
     script:
       - python
       - TikTok.py
+
+imageByURL:
+  - action: script
+    script:
+      - python
+      - TikTok.py
+      - image-by-url
+    url:
+      - tiktok.com/
