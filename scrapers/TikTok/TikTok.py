@@ -137,6 +137,7 @@ def extract_video(url):
         "details": description,
         "url": first_value(info.get("webpage_url")) or url,
         "image": thumbnail_url(info),
+        "tags": [{"name": "TikTok"}],
     }
 
     # Stash expects the scene's studio and performers as objects.
@@ -148,6 +149,20 @@ def extract_video(url):
     return {key: value for key, value in scene.items() if value is not None}
 
 
+def extract_image(url):
+    scene = extract_video(url)
+    image = {
+        "urls": [scene["url"]],
+        "tags": scene["tags"],
+    }
+
+    for key in ("title", "date", "details", "performers", "studio"):
+        if key in scene:
+            image[key] = scene[key]
+
+    return image
+
+
 def main():
     try:
         request = json.loads(sys.stdin.read() or "{}")
@@ -155,7 +170,10 @@ def main():
             raise ValueError("Stash input must be a JSON object")
 
         url = validate_tiktok_url(request.get("url"))
-        result = extract_video(url)
+        if len(sys.argv) > 1 and sys.argv[1] == "image-by-url":
+            result = extract_image(url)
+        else:
+            result = extract_video(url)
         print(json.dumps(result, ensure_ascii=False))
 
     except Exception as exc:
