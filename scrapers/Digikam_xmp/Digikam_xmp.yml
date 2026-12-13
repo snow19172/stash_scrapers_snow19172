@@ -1,0 +1,11 @@
+name: digiKam XMP
+sceneByFragment:
+  action: script
+  script:
+    - python
+    - Digikam_xmp.py
+imageByFragment:
+  action: script
+  script:
+    - python
+    - Digikam_xmp.py
