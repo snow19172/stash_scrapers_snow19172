@@ -5,12 +5,15 @@ import re
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlparse
 
 try:
     import yt_dlp
 except ImportError:
     yt_dlp = None
+
+alternate_json_dir = ""
 
 
 def first_value(value):
@@ -236,10 +239,76 @@ def extract_media(url):
             ) from gallery_dl_error
 
 
-def extract_media_or_url(url):
+def local_sidecar_paths(fragment):
+    files = fragment.get("files")
+    if isinstance(files, dict):
+        files = [files]
+    if not isinstance(files, (list, tuple)):
+        return []
+
+    local_paths = []
+    for media_file in files:
+        if not isinstance(media_file, dict):
+            continue
+        if not (media_path := first_value(media_file.get("path"))):
+            continue
+
+        path = Path(media_path)
+        suffixes = [".info.json", ".json"]
+        if path.suffix:
+            suffixes.append(f"{path.suffix}.json")
+        for suffix in suffixes:
+            sidecar = path.with_suffix(suffix)
+            if sidecar not in local_paths:
+                local_paths.append(sidecar)
+
+    if alternate_json_dir:
+        alternate_dir = Path(alternate_json_dir)
+        local_paths.extend(
+            alternate_dir / path.name for path in tuple(local_paths)
+        )
+
+    return local_paths
+
+
+def read_sidecar(path):
+    contents = path.read_text(encoding="utf-8")
+    try:
+        payload = json.loads(contents)
+    except json.JSONDecodeError:
+        return gallery_dl_info(contents)
+
+    if isinstance(payload, dict) and payload:
+        return payload
+    if isinstance(payload, list):
+        return gallery_dl_info(contents)
+    raise ValueError("Sidecar JSON did not contain usable metadata")
+
+
+def local_sidecar_info(fragment):
+    for path in local_sidecar_paths(fragment):
+        try:
+            if not path.is_file():
+                continue
+            return read_sidecar(path)
+        except (OSError, UnicodeError, ValueError) as exc:
+            print(
+                f"Insta scraper warning: could not read sidecar {path}: {exc}",
+                file=sys.stderr,
+            )
+    return None
+
+
+def extract_media_or_url(url, fragment=None):
     try:
         return extract_media(url)
     except RuntimeError as exc:
+        if fragment is not None and (sidecar_info := local_sidecar_info(fragment)):
+            print(
+                f"Insta scraper warning: {exc}; using local sidecar metadata",
+                file=sys.stderr,
+            )
+            return sidecar_info
         print(
             f"Insta scraper warning: {exc}; returning URL-only metadata",
             file=sys.stderr,
@@ -248,9 +317,7 @@ def extract_media_or_url(url):
 
 
 def media_metadata(info, url):
-    title = first_value(info.get("title")) or first_value(
-        info.get("post_shortcode")
-    )
+    title = first_value(info.get("title"))
     description = first_value(info.get("description"))
     uploader = (
         first_value(info.get("channel"))
@@ -285,6 +352,50 @@ def media_metadata(info, url):
     return {key: value for key, value in metadata.items() if value is not None}
 
 
+def fallback_scene_title(info, fragment, url):
+    metadata = media_metadata(info, url)
+    username = metadata.get("uploader")
+
+    studio = fragment.get("studio")
+    studio_name = (
+        first_value(studio.get("name")) if isinstance(studio, dict) else None
+    )
+    studio_code = (
+        first_value(studio.get("code")) if isinstance(studio, dict) else None
+    )
+
+    if not username:
+        performers = fragment.get("performers")
+        if isinstance(performers, (list, tuple)):
+            for performer in performers:
+                if isinstance(performer, dict):
+                    username = first_value(performer.get("name"))
+                else:
+                    username = first_value(performer)
+                if username:
+                    break
+
+    if not username:
+        username = studio_name
+
+    if not username:
+        title = first_value(fragment.get("title"))
+        match = re.fullmatch(r"\s*(.+?)\s+-\s+[A-Za-z0-9_-]+\s*", title or "")
+        if match:
+            username = match.group(1).strip()
+
+    short_code = metadata.get("code") or studio_code
+    if short_code and short_code.startswith(("http://", "https://")):
+        match = re.search(r"/(?:video|reel|p)/([^/?#]+)", short_code)
+        short_code = match.group(1) if match else None
+    elif short_code and not re.fullmatch(r"[A-Za-z0-9_-]+", short_code):
+        short_code = None
+
+    if username and short_code:
+        return f"Video by {username}-[{short_code}]"
+    return None
+
+
 def scene_from_info(info, url, fallback_title=None):
     metadata = media_metadata(info, url)
     title = metadata.get("title")
@@ -299,7 +410,7 @@ def scene_from_info(info, url, fallback_title=None):
     if media_id:
         scene["code"] = media_id
 
-    if not info and (fallback_title := first_value(fallback_title)):
+    if not title and (fallback_title := first_value(fallback_title)):
         scene["title"] = fallback_title
 
     for key in ("date", "details", "url"):
@@ -383,13 +494,14 @@ def main():
         operation = sys.argv[1] if len(sys.argv) > 1 else "scene-by-url"
         if operation == "image-by-fragment":
             url = image_url_from_fragment(request)
-            result = image_from_info(extract_media_or_url(url), url)
+            result = image_from_info(extract_media_or_url(url, request), url)
         elif operation == "scene-by-fragment":
             url = scene_url_from_fragment(request)
+            info = extract_media_or_url(url, request)
             result = scene_from_info(
-                extract_media_or_url(url),
+                info,
                 url,
-                fallback_title=request.get("title"),
+                fallback_title=fallback_scene_title(info, request, url),
             )
         elif operation == "image-by-url":
             url = validate_insta_url(request.get("url"))
