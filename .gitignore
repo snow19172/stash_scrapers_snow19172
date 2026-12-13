@@ -1,3 +1,5 @@
 .lh/*
 .specstory/*
 *.code-workspace
+*.specstory*
+.vscode*
