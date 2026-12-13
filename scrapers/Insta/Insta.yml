@@ -10,6 +10,13 @@ sceneByURL:
       - Insta.py
       - scene-by-url
 
+sceneByFragment:
+  action: script
+  script:
+    - python
+    - Insta.py
+    - scene-by-fragment
+
 imageByURL:
   - action: script
     url:

@@ -101,6 +101,30 @@ def validate_insta_url(url):
     return url.strip()
 
 
+def scene_url_from_fragment(fragment):
+    if not isinstance(fragment, dict):
+        raise ValueError("Stash scene fragment must be a JSON object")
+
+    if sidecar_url := first_value(fragment.get("url")):
+        return validate_insta_url(sidecar_url)
+
+    title = first_value(fragment.get("title"))
+    if title and (match := re.search(r"\s+-\s+([A-Za-z0-9_-]+)\s*$", title)):
+        return f"https://www.instagram.com/p/{match.group(1)}"
+
+    studio = fragment.get("studio")
+    studio_code = first_value(studio.get("code")) if isinstance(studio, dict) else None
+    if studio_code:
+        if studio_code.startswith(("http://", "https://")):
+            return validate_insta_url(studio_code)
+        if re.fullmatch(r"[A-Za-z0-9_-]+", studio_code):
+            return f"https://www.instagram.com/p/{studio_code}"
+
+    raise ValueError(
+        "No Instagram URL parsed from the fragment, title, or studio code"
+    )
+
+
 def extract_with_yt_dlp(url):
     if yt_dlp is None:
         raise RuntimeError("yt-dlp is not installed")
@@ -212,6 +236,17 @@ def extract_media(url):
             ) from gallery_dl_error
 
 
+def extract_media_or_url(url):
+    try:
+        return extract_media(url)
+    except RuntimeError as exc:
+        print(
+            f"Insta scraper warning: {exc}; returning URL-only metadata",
+            file=sys.stderr,
+        )
+        return {}
+
+
 def media_metadata(info, url):
     title = first_value(info.get("title")) or first_value(
         info.get("post_shortcode")
@@ -250,7 +285,7 @@ def media_metadata(info, url):
     return {key: value for key, value in metadata.items() if value is not None}
 
 
-def scene_from_info(info, url):
+def scene_from_info(info, url, fallback_title=None):
     metadata = media_metadata(info, url)
     title = metadata.get("title")
     media_id = metadata.get("code")
@@ -263,6 +298,9 @@ def scene_from_info(info, url):
 
     if media_id:
         scene["code"] = media_id
+
+    if not info and (fallback_title := first_value(fallback_title)):
+        scene["title"] = fallback_title
 
     for key in ("date", "details", "url"):
         if key in metadata:
@@ -345,13 +383,20 @@ def main():
         operation = sys.argv[1] if len(sys.argv) > 1 else "scene-by-url"
         if operation == "image-by-fragment":
             url = image_url_from_fragment(request)
-            result = image_from_info(extract_media(url), url)
+            result = image_from_info(extract_media_or_url(url), url)
+        elif operation == "scene-by-fragment":
+            url = scene_url_from_fragment(request)
+            result = scene_from_info(
+                extract_media_or_url(url),
+                url,
+                fallback_title=request.get("title"),
+            )
         elif operation == "image-by-url":
             url = validate_insta_url(request.get("url"))
-            result = image_from_info(extract_media(url), url)
+            result = image_from_info(extract_media_or_url(url), url)
         elif operation in ("scene-by-url", ""):
             url = validate_insta_url(request.get("url"))
-            result = scene_from_info(extract_media(url), url)
+            result = scene_from_info(extract_media_or_url(url), url)
         else:
             raise ValueError(f"Unsupported scraper operation: {operation}")
 
