@@ -293,8 +293,8 @@ def scene_from_info(info, url, fallback_title=None):
     scene = {}
     if title and media_id:
         scene["title"] = title if title == media_id else f"{title}-[{media_id}]"
-    elif title or media_id:
-        scene["title"] = title or media_id
+    elif title:
+        scene["title"] = title
 
     if media_id:
         scene["code"] = media_id
