@@ -1,5 +1,5 @@
 name: Insta
-#requires: yt-dlp or gallery-dl
+# Optional: yt-dlp and/or gallery-dl; public-page metadata is the built-in fallback.
 
 sceneByURL:
   - action: script

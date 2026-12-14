@@ -5,8 +5,10 @@ import re
 import subprocess
 import sys
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 try:
     import yt_dlp
@@ -85,6 +87,96 @@ def normalize_date(info):
     return None
 
 
+def title_date_and_remainder(title):
+    title = first_value(title) or ""
+    match = re.match(
+        r"^\s*(\d{4}(?:[-_./]\d{2}[-_./]\d{2}|\d{4})"
+        r"|\d{1,2}[-_./]\d{1,2}[-_./]\d{4})[_\s-]+",
+        title,
+    )
+    if not match:
+        return None, title
+
+    date_text = match.group(1)
+    remainder = title[match.end():].strip()
+    for date_format in (
+        "%Y-%m-%d",
+        "%Y_%m_%d",
+        "%Y.%m.%d",
+        "%Y/%m/%d",
+        "%Y%m%d",
+        "%m-%d-%Y",
+        "%m_%d_%Y",
+        "%m.%d.%Y",
+        "%m/%d/%Y",
+        "%d-%m-%Y",
+        "%d_%m_%Y",
+        "%d.%m.%Y",
+        "%d/%m/%Y",
+    ):
+        try:
+            parsed_date = datetime.strptime(date_text, date_format)
+            return parsed_date.strftime("%Y-%m-%d"), remainder
+        except ValueError:
+            pass
+
+    return None, remainder
+
+
+def instagram_username(value):
+    if isinstance(value, dict):
+        value = (
+            value.get("username")
+            or value.get("user_name")
+            or value.get("screen_name")
+        )
+    username = first_value(value)
+    if username and username.startswith("@"):
+        username = username[1:]
+    if username and re.fullmatch(r"[A-Za-z0-9._]{1,30}", username):
+        return username
+    return None
+
+
+def username_from_profile_url(value):
+    url = first_value(value)
+    if not url:
+        return None
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host != "instagram.com" and not host.endswith(".instagram.com"):
+        return None
+
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    if len(segments) != 1 or segments[0].lower() in {
+        "accounts",
+        "explore",
+        "p",
+        "reel",
+        "reels",
+        "stories",
+        "tv",
+    }:
+        return None
+    return instagram_username(segments[0])
+
+
+def title_account_and_shortcode(title):
+    _, remainder = title_date_and_remainder(title)
+    if match := re.fullmatch(
+        r"\s*(.+?)\s+-\s+([A-Za-z0-9_-]+)(?:\s+-\s+[0-9]+)?\s*",
+        remainder,
+    ):
+        return instagram_username(match.group(1).strip()), match.group(2)
+    return None, None
+
+
+def title_account_name(title):
+    username, _ = title_account_and_shortcode(title)
+    return username
+
+
 def validate_insta_url(url):
     if not isinstance(url, str) or not url.strip():
         raise ValueError("Missing Instagram URL")
@@ -112,8 +204,9 @@ def scene_url_from_fragment(fragment):
         return validate_insta_url(sidecar_url)
 
     title = first_value(fragment.get("title"))
-    if title and (match := re.search(r"\s+-\s+([A-Za-z0-9_-]+)\s*$", title)):
-        return f"https://www.instagram.com/p/{match.group(1)}"
+    _, shortcode = title_account_and_shortcode(title)
+    if shortcode:
+        return f"https://www.instagram.com/p/{shortcode}"
 
     studio = fragment.get("studio")
     studio_code = first_value(studio.get("code")) if isinstance(studio, dict) else None
@@ -226,17 +319,99 @@ def extract_with_gallery_dl(url):
     return gallery_dl_info(result.stdout)
 
 
+class InstagramPageParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.metadata = {}
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "meta":
+            return
+        attributes = dict(attrs)
+        key = (attributes.get("property") or attributes.get("name") or "").lower()
+        if key and (content := attributes.get("content")):
+            self.metadata[key] = content
+
+
+def extract_from_instagram_page(url):
+    request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urlopen(request, timeout=20) as response:
+        page = response.read(8_000_000).decode("utf-8", errors="replace")
+
+    owner_match = re.search(
+        r'"owner"\s*:\s*\{.{0,2048}?"username"\s*:\s*"([A-Za-z0-9._]+)"',
+        page,
+        re.DOTALL,
+    )
+    if owner_match and (
+        username := instagram_username(owner_match.group(1))
+    ):
+        return {"username": username}
+
+    parser = InstagramPageParser()
+    parser.feed(page)
+    title = parser.metadata.get("og:title", "")
+
+    for pattern in (
+        r"^\s*[^()]*\(@([A-Za-z0-9._]+)\)",
+        r"^\s*@([A-Za-z0-9._]+)\b",
+    ):
+        if match := re.search(pattern, title, re.IGNORECASE):
+            if username := instagram_username(match.group(1)):
+                return {"username": username}
+
+    raise ValueError("Instagram page did not expose a public account username")
+
+
+def merge_media_info(primary, fallback):
+    merged = dict(fallback)
+    for key, value in primary.items():
+        if value is not None and value != "":
+            merged[key] = value
+    if not account_name(primary) and (
+        username := account_name(fallback)
+    ):
+        merged["username"] = username
+    return merged
+
+
 def extract_media(url):
+    info = {}
+    failures = []
+
     try:
-        return extract_with_yt_dlp(url)
-    except Exception as yt_dlp_error:
-        try:
-            return extract_with_gallery_dl(url)
-        except Exception as gallery_dl_error:
-            raise RuntimeError(
-                "Metadata extraction failed with yt-dlp "
-                f"({yt_dlp_error}) and gallery-dl ({gallery_dl_error})"
-            ) from gallery_dl_error
+        info = extract_with_yt_dlp(url)
+    except Exception as exc:
+        failures.append(f"yt-dlp: {exc}")
+
+    if account_name(info):
+        return info
+
+    try:
+        info = merge_media_info(info, extract_with_gallery_dl(url))
+    except Exception as exc:
+        failures.append(f"gallery-dl: {exc}")
+
+    if account_name(info):
+        return info
+
+    try:
+        info = merge_media_info(info, extract_from_instagram_page(url))
+    except Exception as exc:
+        failures.append(f"Instagram page: {exc}")
+
+    if info:
+        if not account_name(info) and failures:
+            print(
+                "Insta scraper warning: no account name was found; "
+                + "; ".join(failures),
+                file=sys.stderr,
+            )
+        return info
+
+    raise RuntimeError(
+        "Metadata extraction failed: " + "; ".join(failures)
+    )
 
 
 def local_sidecar_paths(fragment):
@@ -299,33 +474,102 @@ def local_sidecar_info(fragment):
     return None
 
 
+def fragment_account_name(fragment):
+    if username := title_account_name(fragment.get("title")):
+        return username
+
+    performers = fragment.get("performers")
+    if isinstance(performers, (list, tuple)):
+        for performer in performers:
+            if isinstance(performer, dict):
+                name = instagram_username(performer.get("username"))
+                if not name:
+                    name = username_from_profile_url(performer.get("url"))
+            else:
+                name = instagram_username(performer)
+            if name:
+                return name
+
+    studio = fragment.get("studio")
+    if isinstance(studio, dict):
+        if username := instagram_username(studio.get("username")):
+            return username
+        if username := username_from_profile_url(studio.get("url")):
+            return username
+
+    return None
+
+
 def extract_media_or_url(url, fragment=None):
     try:
-        return extract_media(url)
+        info = extract_media(url)
     except RuntimeError as exc:
-        if fragment is not None and (sidecar_info := local_sidecar_info(fragment)):
-            print(
-                f"Insta scraper warning: {exc}; using local sidecar metadata",
-                file=sys.stderr,
-            )
-            return sidecar_info
-        print(
-            f"Insta scraper warning: {exc}; returning URL-only metadata",
-            file=sys.stderr,
-        )
-        return {}
+        print(f"Insta scraper warning: {exc}", file=sys.stderr)
+        info = {}
+
+    if fragment is not None and not account_name(info):
+        if sidecar_info := local_sidecar_info(fragment):
+            info = merge_media_info(info, sidecar_info)
+
+    if fragment is not None and not account_name(info):
+        if username := fragment_account_name(fragment):
+            info = dict(info)
+            info["username"] = username
+
+    if fragment is not None and not normalize_date(info):
+        title_date, _ = title_date_and_remainder(fragment.get("title"))
+        if title_date:
+            info = dict(info)
+            info["upload_date"] = title_date.replace("-", "")
+
+    return info
+
+
+def account_name(info):
+    # Display-name fields are intentionally excluded from account attribution.
+    profile_fields = ("username", "user_name", "screen_name")
+    for key in profile_fields:
+        if username := instagram_username(info.get(key)):
+            return username
+
+    profile_containers = ("user", "author", "uploader", "channel")
+    for container in profile_containers:
+        profile = info.get(container)
+        if isinstance(profile, dict):
+            for key in profile_fields:
+                if username := instagram_username(profile.get(key)):
+                    return username
+
+    if username := title_account_name(info.get("title")):
+        return username
+
+    for key in ("profile_url", "uploader_url", "channel_url", "author_url"):
+        if username := username_from_profile_url(info.get(key)):
+            return username
+
+    for key in ("uploader", "channel", "creator"):
+        value = first_value(info.get(key))
+        if value and value.startswith("@"):
+            if username := instagram_username(value):
+                return username
+
+    for container in profile_containers:
+        profile = info.get(container)
+        if isinstance(profile, dict):
+            for key in ("profile_url", "url"):
+                if username := username_from_profile_url(profile.get(key)):
+                    return username
+
+    return None
 
 
 def media_metadata(info, url):
     title = first_value(info.get("title"))
     description = first_value(info.get("description"))
-    uploader = (
-        first_value(info.get("channel"))
-        or first_value(info.get("uploader"))
-        or first_value(info.get("uploader_id"))
-        or first_value(info.get("fullname"))
-        or first_value(info.get("username"))
-    )
+    uploader = account_name(info)
+    date = normalize_date(info)
+    if not date:
+        date, _ = title_date_and_remainder(title)
     media_id = (
         first_value(info.get("id"))
         or first_value(info.get("post_shortcode"))
@@ -342,7 +586,7 @@ def media_metadata(info, url):
     metadata = {
         "title": title,
         "code": media_id,
-        "date": normalize_date(info),
+        "date": date,
         "details": description,
         "url": webpage_url,
         "uploader": uploader,
@@ -355,35 +599,11 @@ def media_metadata(info, url):
 def fallback_scene_title(info, fragment, url):
     metadata = media_metadata(info, url)
     username = metadata.get("uploader")
+    if not username:
+        username = fragment_account_name(fragment)
 
     studio = fragment.get("studio")
-    studio_name = (
-        first_value(studio.get("name")) if isinstance(studio, dict) else None
-    )
-    studio_code = (
-        first_value(studio.get("code")) if isinstance(studio, dict) else None
-    )
-
-    if not username:
-        performers = fragment.get("performers")
-        if isinstance(performers, (list, tuple)):
-            for performer in performers:
-                if isinstance(performer, dict):
-                    username = first_value(performer.get("name"))
-                else:
-                    username = first_value(performer)
-                if username:
-                    break
-
-    if not username:
-        username = studio_name
-
-    if not username:
-        title = first_value(fragment.get("title"))
-        match = re.fullmatch(r"\s*(.+?)\s+-\s+[A-Za-z0-9_-]+\s*", title or "")
-        if match:
-            username = match.group(1).strip()
-
+    studio_code = first_value(studio.get("code")) if isinstance(studio, dict) else None
     short_code = metadata.get("code") or studio_code
     if short_code and short_code.startswith(("http://", "https://")):
         match = re.search(r"/(?:video|reel|p)/([^/?#]+)", short_code)
@@ -508,7 +728,12 @@ def main():
             result = image_from_info(extract_media_or_url(url), url)
         elif operation in ("scene-by-url", ""):
             url = validate_insta_url(request.get("url"))
-            result = scene_from_info(extract_media_or_url(url), url)
+            info = extract_media_or_url(url)
+            result = scene_from_info(
+                info,
+                url,
+                fallback_title=fallback_scene_title(info, {}, url),
+            )
         else:
             raise ValueError(f"Unsupported scraper operation: {operation}")
 
