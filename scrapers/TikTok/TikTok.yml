@@ -8,12 +8,27 @@ sceneByURL:
     script:
       - python
       - TikTok.py
+      - scene-by-url
+
+sceneByFragment:
+  action: script
+  script:
+    - python
+    - TikTok.py
+    - scene-by-fragment
 
 imageByURL:
   - action: script
+    url:
+      - tiktok.com/
     script:
       - python
       - TikTok.py
       - image-by-url
-    url:
-      - tiktok.com/
+
+imageByFragment:
+  action: script
+  script:
+    - python
+    - TikTok.py
+    - image-by-fragment
