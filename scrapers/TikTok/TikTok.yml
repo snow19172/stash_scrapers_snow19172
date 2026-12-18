@@ -19,9 +19,9 @@ sceneByFragment:
 
 imageByURL:
   - action: script
-    url:
-      - tiktok.com/
     script:
       - python
       - TikTok.py
       - image-by-url
+    url:
+      - tiktok.com/
