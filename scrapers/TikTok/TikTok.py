@@ -4,6 +4,7 @@ import json
 import re
 import sys
 from datetime import datetime
+from typing import Any
 from urllib.parse import urlparse
 
 try:
@@ -92,7 +93,7 @@ def extract_video(url):
             "yt-dlp is not installed in the Python environment Stash uses"
         )
 
-    options = {
+    options: Any = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,

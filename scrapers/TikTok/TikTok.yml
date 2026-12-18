@@ -32,3 +32,12 @@ imageByFragment:
     - python
     - TikTok.py
     - image-by-fragment
+
+performerByURL:
+  - action: script
+    url:
+      - tiktok.com/@
+    script:
+      - python
+      - TikTok_performer.py
+      - scrapeURL

@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+from typing import Any
 
 try:
     import requests
@@ -156,7 +157,7 @@ def yt_dlp_profile_metadata(url):
     if yt_dlp is None:
         return {}
 
-    options = {
+    options: Any = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
@@ -182,11 +183,13 @@ def yt_dlp_profile_metadata(url):
     entries = info.get("entries")
     if isinstance(entries, (list, tuple)):
         entry = next((item for item in entries if isinstance(item, dict)), None)
-    else:
+    elif entries is not None:
         try:
             entry = next((item for item in entries if isinstance(item, dict)), None)
         except (TypeError, StopIteration):
             entry = None
+    else:
+        entry = None
 
     if isinstance(entry, dict):
         result["alias"] = result["alias"] or first_value(entry.get("uploader"))
