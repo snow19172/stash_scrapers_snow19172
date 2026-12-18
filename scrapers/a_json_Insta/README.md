@@ -1,7 +1,7 @@
 # a_json_Insta
 
 A Stash scraper for scenes and images that reads Instagram metadata from a JSON
-sidecar file generated with [Gramoire] (https://greasyfork.org/en/scripts/566467-gramoire-an-actual-good-instagram-downloader) downloader script.
+sidecar file generated with [Gramoire] (<https://greasyfork.org/en/scripts/566467-gramoire-an-actual-good-instagram-downloader>) downloader script.
 
 ## Requirements
 
