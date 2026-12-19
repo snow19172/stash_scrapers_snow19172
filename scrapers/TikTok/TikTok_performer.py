@@ -196,7 +196,7 @@ def yt_dlp_profile_metadata(url):
         result["name"] = result["name"] or first_value(entry.get("uploader"))
       
 
-        result["details"] = result["details"] or first_value(entry.get("description"))
+        #result["details"] = result["details"] or first_value(entry.get("description"))
         # Do not use the entry's thumbnail: it is the video cover, not the
         # performer's profile image.
 
@@ -245,8 +245,8 @@ def scrape(url):
 
     if result.get("image"):
         performer["image"] = result["image"]
-    if result.get("details"):
-        performer["details"] = result["details"]
+    #if result.get("details"):
+    #    performer["details"] = result["details"]
 
     return performer
 
